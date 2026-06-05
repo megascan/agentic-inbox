@@ -83,6 +83,8 @@ Tokens use `Authorization: Bearer <token>` and bypass Cloudflare Access only for
 
 ```bash
 curl --request POST "https://email.ratt.ing/api/v1/send-email" \
+  -H "CF-Access-Client-Id: YOUR_CF_ACCESS_CLIENT_ID" \
+  -H "CF-Access-Client-Secret: YOUR_CF_ACCESS_CLIENT_SECRET" \
   -H "Authorization: Bearer din1_..." \
   -H "Content-Type: application/json" \
   -d '{
@@ -98,7 +100,7 @@ curl --request POST "https://email.ratt.ing/api/v1/send-email" \
   }'
 ```
 
-Do not send `CF-Access-Client-Id` or `CF-Access-Client-Secret` for this endpoint. The external send API uses the app token only. The `from` address must be an active mailbox in the app, the token must include that sender domain, and the token owner must currently have `sendMail` permission for the mailbox. Sends reuse the mailbox rate limit and are written to the Sent folder. D1 audit rows store token/user/sender/recipient/subject/status metadata, not message bodies or attachment content.
+If the hostname is protected by Cloudflare Access, send `CF-Access-Client-Id` and `CF-Access-Client-Secret` so the request reaches the Worker. The app still requires `Authorization: Bearer <token>` for sender/domain/mailbox permission. The `from` address must be an active mailbox in the app, the token must include that sender domain, and the token owner must currently have `sendMail` permission for the mailbox. Sends reuse the mailbox rate limit and are written to the Sent folder. D1 audit rows store token/user/sender/recipient/subject/status metadata, not message bodies or attachment content.
 
 ## Architecture
 

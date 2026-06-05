@@ -23,6 +23,33 @@ function localDateTimeToIso(value: string): string | null {
 	return date.toISOString();
 }
 
+function buildExampleRequest(createdToken: CreatedApiToken): string {
+	const origin = typeof window === "undefined" ? "https://email.ratt.ing" : window.location.origin;
+	const domain = createdToken.domains[0] ?? "example.com";
+	const sender = `support@${domain}`;
+	const body = JSON.stringify(
+		{
+			from: {
+				email: sender,
+				name: "Support",
+			},
+			to: "customer@example.com",
+			cc: ["ops@example.com"],
+			subject: "Thanks for reaching out",
+			html: "<p>Hey there,</p><p>We got your request and will follow up shortly.</p><p>Regards,<br>Support</p>",
+			text: "Hey there,\n\nWe got your request and will follow up shortly.\n\nRegards,\nSupport",
+		},
+		null,
+		2,
+	);
+	return `curl --request POST "${origin}/api/v1/send-email" \\
+  -H "CF-Access-Client-Id: YOUR_CF_ACCESS_CLIENT_ID" \\
+  -H "CF-Access-Client-Secret: YOUR_CF_ACCESS_CLIENT_SECRET" \\
+  -H "Authorization: Bearer ${createdToken.token}" \\
+  -H "Content-Type: application/json" \\
+  -d '${body.replace(/\n/g, "\n  ")}'`;
+}
+
 export default function ApiTokensRoute() {
 	const navigate = useNavigate();
 	const toastManager = useKumoToastManager();
@@ -78,6 +105,12 @@ export default function ApiTokensRoute() {
 		if (!createdToken) return;
 		await navigator.clipboard.writeText(createdToken.token);
 		toastManager.add({ title: "Token copied" });
+	};
+
+	const copyExampleRequest = async () => {
+		if (!createdToken) return;
+		await navigator.clipboard.writeText(buildExampleRequest(createdToken));
+		toastManager.add({ title: "Example copied" });
 	};
 
 	if (isMeLoading) {
@@ -212,6 +245,28 @@ export default function ApiTokensRoute() {
 									>
 										Copy Token
 									</Button>
+								</div>
+								<div className="mt-5">
+									<div className="mb-2 text-sm font-medium text-kumo-default">
+										Example request
+									</div>
+									<textarea
+										aria-label="Example send-email request"
+										readOnly
+										value={buildExampleRequest(createdToken)}
+										rows={18}
+										className="w-full resize-none rounded-md border border-kumo-line bg-kumo-base px-3 py-2 font-mono text-xs text-kumo-default outline-none"
+									/>
+									<div className="mt-3 flex justify-end">
+										<Button
+											type="button"
+											variant="secondary"
+											icon={<ClipboardTextIcon size={16} />}
+											onClick={copyExampleRequest}
+										>
+											Copy Example
+										</Button>
+									</div>
 								</div>
 							</div>
 						)}
