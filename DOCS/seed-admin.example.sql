@@ -1,4 +1,7 @@
--- Replace admin@example.com before running.
+-- Optional manual admin seed/recovery script.
+-- The first registered Cloudflare Access user becomes global admin automatically
+-- when the users table is empty. Replace admin@example.com before running this
+-- only if you want to pre-seed or recover a global admin.
 -- Local:
 --   bunx wrangler d1 execute dumb-inbox-app --local --file DOCS/seed-admin.sql
 -- Remote:

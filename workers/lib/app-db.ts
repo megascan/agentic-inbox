@@ -318,6 +318,37 @@ async function putUser(db: D1Database, user: AppUserRecord): Promise<AppUserReco
 	return user;
 }
 
+async function putFirstUserAdminIfEmpty(
+	db: D1Database,
+	identity: AccessIdentity,
+	now: string,
+): Promise<AppUserRecord | null> {
+	const user: AppUserRecord = {
+		...buildPendingRegistration(identity, crypto.randomUUID(), now),
+		status: "active",
+		globalRole: "admin",
+	};
+	const result = await db
+		.prepare(`
+			INSERT INTO users (id, email, access_sub, status, global_role, display_name, created_at, updated_at, last_login_at)
+			SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+			WHERE NOT EXISTS (SELECT 1 FROM users)
+		`)
+		.bind(
+			user.id,
+			user.email,
+			user.accessSub,
+			user.status,
+			user.globalRole,
+			user.displayName,
+			user.createdAt,
+			user.updatedAt,
+			user.lastLoginAt,
+		)
+		.run();
+	return result.meta.changes > 0 ? user : null;
+}
+
 export async function resolveCurrentUser(
 	db: D1Database,
 	identity: AccessIdentity,
@@ -338,6 +369,10 @@ export async function registerIdentityUser(
 ): Promise<AppUserRecord> {
 	const existing = await resolveCurrentUser(db, identity, now);
 	if (existing) return existing;
+	const bootstrapAdmin = await putFirstUserAdminIfEmpty(db, identity, now);
+	if (bootstrapAdmin) return bootstrapAdmin;
+	const racedExisting = await resolveCurrentUser(db, identity, now);
+	if (racedExisting) return racedExisting;
 	return putUser(db, buildPendingRegistration(identity, crypto.randomUUID(), now));
 }
 

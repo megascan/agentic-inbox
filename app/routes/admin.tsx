@@ -122,7 +122,7 @@ export default function AdminRoute() {
 							Admin required
 						</h1>
 						<p className="text-sm text-kumo-subtle">
-							This area is limited to manually seeded global admins.
+							This area is limited to global admins.
 						</p>
 					</div>
 				</div>

@@ -85,6 +85,34 @@ async function createActiveUser(
 }
 
 describe("app metadata database", () => {
+	test("first registered Access identity becomes active global admin", async () => {
+		const db = createTestDb();
+		await ensureAppSchema(db);
+
+		const first = await registerIdentityUser(
+			db,
+			{ sub: "sub:first@example.com", email: "first@example.com" },
+			"2026-06-05T09:00:00.000Z",
+		);
+		const second = await registerIdentityUser(
+			db,
+			{ sub: "sub:second@example.com", email: "second@example.com" },
+			"2026-06-05T09:01:00.000Z",
+		);
+
+		expect(first).toMatchObject({
+			email: "first@example.com",
+			accessSub: "sub:first@example.com",
+			status: "active",
+			globalRole: "admin",
+		});
+		expect(second).toMatchObject({
+			email: "second@example.com",
+			status: "pending",
+			globalRole: "none",
+		});
+	});
+
 	test("membership grants control mailbox filtering and role upgrades", async () => {
 		const db = createTestDb();
 		await ensureAppSchema(db);

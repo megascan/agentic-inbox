@@ -11,7 +11,7 @@ Dumb Inbox lets you send, receive, search, and organize email through a modern w
 
 - **Full email client** - Send and receive email with a rich text composer, reply/forward threading, folders, search, and attachments.
 - **Plain receive path** - Inbound mail is parsed with PostalMime, stored in the mailbox Durable Object, and never forwarded to a model.
-- **Permission hierarchy** - Cloudflare Access users register their email, admins approve them, and mailbox roles control read/respond/manage access.
+- **Permission hierarchy** - The first Cloudflare Access user becomes the app admin; later users register their email, admins approve them, and mailbox roles control read/respond/manage access.
 - **Response templates** - Mailbox managers can save reusable response templates for responders.
 - **Explicit AI drafts** - AI can draft an editable reply only after a permitted user clicks the AI draft action for a specific message.
 - **Per-mailbox isolation** - Each mailbox runs in its own Durable Object with SQLite storage and R2 attachment blobs.
@@ -47,7 +47,7 @@ bunx wrangler d1 migrations apply dumb-inbox-app --local
 ```
 
 4. Configure `POLICY_AUD` and `TEAM_DOMAIN` as Worker secrets for production Cloudflare Access.
-5. Seed at least one manual global admin by copying `DOCS/seed-admin.example.sql` to `DOCS/seed-admin.sql`, replacing the email, and running:
+5. Visit the deployed app through Cloudflare Access and register. If the D1 `users` table is empty, that first registered Access identity is activated as the global admin automatically. To pre-seed or recover an admin manually, copy `DOCS/seed-admin.example.sql` to `DOCS/seed-admin.sql`, replace the email, and run:
 
 ```bash
 bunx wrangler d1 execute dumb-inbox-app --local --file DOCS/seed-admin.sql
@@ -72,7 +72,7 @@ bun run deploy
 - [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/) configured for deployed/shared environments
 - Workers AI available for explicit draft generation
 
-Cloudflare Access is the login boundary, but app authorization is stored in D1. Access-approved users must register their email, a seeded global admin must activate them, and mailbox access is granted per mailbox as `manager`, `responder`, or `viewer`.
+Cloudflare Access is the login boundary, but app authorization is stored in D1. The first registered Access user becomes the global admin automatically; later Access-approved users must register their email, then an admin activates them and grants mailbox access as `manager`, `responder`, or `viewer`.
 
 ## Architecture
 
