@@ -150,6 +150,44 @@ async function createHarness(): Promise<ExternalSendHarness> {
 }
 
 describe("external API-token send route", () => {
+	test("requires bearer auth before body parsing and rejects empty JSON bodies cleanly", async () => {
+		const harness = await createHarness();
+
+		const missingTokenResponse = await app.request(
+			"/api/v1/send-email",
+			{ method: "POST" },
+			harness.env,
+			harness.executionCtx,
+		);
+		expect(missingTokenResponse.status).toBe(401);
+		expect(await missingTokenResponse.json()).toEqual({ error: "Missing API token" });
+
+		const created = await createApiToken(
+			harness.db,
+			harness.user,
+			{ name: "Webhook", domains: ["example.com"], expiresAt: null },
+			"2026-06-05T09:04:00.000Z",
+		);
+
+		const emptyBodyResponse = await app.request(
+			"/api/v1/send-email",
+			{
+				method: "POST",
+				headers: {
+					Authorization: `Bearer ${created.token}`,
+					"Content-Type": "application/json",
+				},
+				body: "",
+			},
+			harness.env,
+			harness.executionCtx,
+		);
+		expect(emptyBodyResponse.status).toBe(400);
+		expect(await emptyBodyResponse.json()).toEqual({ error: "Request body must be valid JSON" });
+		expect(harness.capturedEmails).toHaveLength(0);
+		expect(await listApiSendAudit(harness.db)).toHaveLength(0);
+	});
+
 	test("sends from a scoped mailbox and writes metadata audit only", async () => {
 		const harness = await createHarness();
 		const created = await createApiToken(

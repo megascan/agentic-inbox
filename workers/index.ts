@@ -10,7 +10,7 @@ import type { StoredAttachment } from "./lib/attachments";
 import {
 	listMailboxes as listR2Mailboxes,
 } from "./lib/email-helpers";
-import { SendEmailRequestSchema } from "./lib/schemas";
+import { SendEmailRequestSchema, type SendEmailRequest } from "./lib/schemas";
 import {
 	getRecipientsForAudit,
 	getSenderDomain,
@@ -151,6 +151,28 @@ function getBearerToken(authorization: string | undefined): string | null {
 	return match?.[1]?.trim() || null;
 }
 
+type ParsedSendEmailBody =
+	| { ok: true; body: SendEmailRequest }
+	| { ok: false; error: string };
+
+async function parseSendEmailBody(c: AppContext): Promise<ParsedSendEmailBody> {
+	let json: unknown;
+	try {
+		json = await c.req.json();
+	} catch {
+		return { ok: false, error: "Request body must be valid JSON" };
+	}
+
+	const parsed = SendEmailRequestSchema.safeParse(json);
+	if (!parsed.success) {
+		return {
+			ok: false,
+			error: parsed.error.issues[0]?.message ?? "Invalid send-email request",
+		};
+	}
+	return { ok: true, body: parsed.data };
+}
+
 async function syncR2MailboxesToD1(env: Env) {
 	const now = nowIso();
 	const mailboxes = await listR2Mailboxes(env.BUCKET);
@@ -226,7 +248,9 @@ app.post("/api/v1/send-email", async (c) => {
 	const tokenAuth = await authenticateApiToken(c.env.APP_DB, rawToken, nowIso());
 	if (!tokenAuth) return c.json({ error: "Invalid or expired API token" }, 401);
 
-	const body = SendEmailRequestSchema.parse(await c.req.json());
+	const parsedBody = await parseSendEmailBody(c);
+	if (!parsedBody.ok) return c.json({ error: parsedBody.error }, 400);
+	const body = parsedBody.body;
 	const sender = getSenderEmail(body.from);
 	const senderDomain = getSenderDomain(body.from);
 	const recipients = getRecipientsForAudit(body);

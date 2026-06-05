@@ -82,18 +82,23 @@ Active users can open **API Tokens** from the mailbox home screen, create a toke
 Tokens use `Authorization: Bearer <token>` and bypass Cloudflare Access only for `POST /api/v1/send-email`. This endpoint is intended for server-to-server automation; browser CORS is still limited to same-origin/local development.
 
 ```bash
-curl https://email.example.com/api/v1/send-email \
+curl --request POST "https://email.ratt.ing/api/v1/send-email" \
   -H "Authorization: Bearer din1_..." \
   -H "Content-Type: application/json" \
   -d '{
-    "to": "customer@example.net",
-    "from": "support@example.com",
-    "subject": "Hello",
-    "html": "<p>Hello from Dumb Inbox.</p>"
+    "from": {
+      "email": "support@ratt.ing",
+      "name": "Ratt Support"
+    },
+    "to": "customer@example.com",
+    "cc": ["ops@example.com"],
+    "subject": "Thanks for reaching out",
+    "html": "<p>Hey there,</p><p>We got your request and will follow up shortly.</p><p>Regards,<br>Ratt Support</p>",
+    "text": "Hey there,\n\nWe got your request and will follow up shortly.\n\nRegards,\nRatt Support"
   }'
 ```
 
-The `from` address must be an active mailbox in the app, the token must include that sender domain, and the token owner must currently have `sendMail` permission for the mailbox. Sends reuse the mailbox rate limit and are written to the Sent folder. D1 audit rows store token/user/sender/recipient/subject/status metadata, not message bodies or attachment content.
+Do not send `CF-Access-Client-Id` or `CF-Access-Client-Secret` for this endpoint. The external send API uses the app token only. The `from` address must be an active mailbox in the app, the token must include that sender domain, and the token owner must currently have `sendMail` permission for the mailbox. Sends reuse the mailbox rate limit and are written to the Sent folder. D1 audit rows store token/user/sender/recipient/subject/status metadata, not message bodies or attachment content.
 
 ## Architecture
 
