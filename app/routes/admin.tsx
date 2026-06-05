@@ -2,10 +2,11 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-import { Button, Input, Loader, Select, useKumoToastManager } from "@cloudflare/kumo";
-import { ArrowLeftIcon } from "@phosphor-icons/react";
+import { Badge, Button, Input, Loader, Select, useKumoToastManager } from "@cloudflare/kumo";
+import { ArrowLeftIcon, TrashIcon } from "@phosphor-icons/react";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
+import { useAdminApiTokens, useDeleteAdminApiToken } from "~/queries/api-tokens";
 import {
 	useDeleteMembership,
 	useMailboxMemberships,
@@ -13,11 +14,20 @@ import {
 } from "~/queries/mailbox-access";
 import { useCreateMailbox, useMailboxes } from "~/queries/mailboxes";
 import { useMe, useUpdateUser, useUsers } from "~/queries/auth";
-import type { AppUser, GlobalRole, MailboxMembership, UserStatus } from "~/types";
+import type { ApiToken, AppUser, GlobalRole, MailboxMembership, UserStatus } from "~/types";
 
 const USER_STATUSES: UserStatus[] = ["pending", "active", "disabled"];
 const GLOBAL_ROLES: GlobalRole[] = ["none", "admin"];
 const MAILBOX_ROLES: MailboxMembership["role"][] = ["manager", "responder", "viewer"];
+
+function formatDate(value: string | null): string {
+	if (!value) return "Never";
+	return new Date(value).toLocaleString();
+}
+
+function tokenStatusVariant(token: ApiToken): "secondary" | "outline" {
+	return token.status === "active" ? "secondary" : "outline";
+}
 
 export default function AdminRoute() {
 	const navigate = useNavigate();
@@ -26,6 +36,7 @@ export default function AdminRoute() {
 	const isAdmin = me?.user?.status === "active" && me.user.globalRole === "admin";
 	const { data: users = [], isLoading: isUsersLoading } = useUsers(isAdmin);
 	const { data: mailboxes = [], isLoading: isMailboxesLoading } = useMailboxes(isAdmin);
+	const { data: apiTokens = [], isLoading: isApiTokensLoading } = useAdminApiTokens(isAdmin);
 	const [mailboxEmail, setMailboxEmail] = useState("");
 	const [mailboxName, setMailboxName] = useState("");
 	const [selectedMailboxId, setSelectedMailboxId] = useState("");
@@ -35,6 +46,7 @@ export default function AdminRoute() {
 	const createMailbox = useCreateMailbox();
 	const updateMembership = useUpdateMembership();
 	const deleteMembership = useDeleteMembership();
+	const deleteApiToken = useDeleteAdminApiToken();
 
 	const selectedMailbox = useMemo(
 		() => mailboxes.find((mailbox) => mailbox.id === selectedMailboxId) ?? null,
@@ -378,6 +390,58 @@ export default function AdminRoute() {
 						</section>
 					</div>
 				</div>
+
+				<section className="mt-5 rounded-lg border border-kumo-line bg-kumo-base overflow-hidden">
+					<div className="border-b border-kumo-line px-5 py-4">
+						<h2 className="text-base font-semibold text-kumo-default">API Tokens</h2>
+					</div>
+					{isApiTokensLoading ? (
+						<div className="flex justify-center py-12">
+							<Loader size="lg" />
+						</div>
+					) : apiTokens.length === 0 ? (
+						<div className="px-5 py-10 text-center text-sm text-kumo-subtle">
+							No API tokens yet.
+						</div>
+					) : (
+						apiTokens.map((token, idx) => (
+							<div
+								key={token.id}
+								className={`grid gap-3 px-5 py-4 lg:grid-cols-[1fr_140px_140px_auto] lg:items-center ${
+									idx > 0 ? "border-t border-kumo-line" : ""
+								}`}
+							>
+								<div className="min-w-0">
+									<div className="flex items-center gap-2">
+										<div className="truncate text-sm font-medium text-kumo-default">
+											{token.name}
+										</div>
+										<Badge variant={tokenStatusVariant(token)}>{token.status}</Badge>
+									</div>
+									<div className="truncate text-xs text-kumo-subtle">
+										{token.ownerEmail || token.userId} - {token.prefix} - {token.domains.join(", ")}
+									</div>
+								</div>
+								<div className="text-xs text-kumo-subtle">
+									Last used: {formatDate(token.lastUsedAt)}
+								</div>
+								<div className="text-xs text-kumo-subtle">
+									Expires: {formatDate(token.expiresAt)}
+								</div>
+								<Button
+									variant="ghost"
+									size="sm"
+									icon={<TrashIcon size={16} />}
+									disabled={token.status !== "active"}
+									loading={deleteApiToken.isPending}
+									onClick={() => deleteApiToken.mutate(token.id)}
+								>
+									Revoke
+								</Button>
+							</div>
+						))
+					)}
+				</section>
 
 			</div>
 		</div>

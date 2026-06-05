@@ -59,6 +59,48 @@ export interface AiMailboxSettingsRecord {
 	updatedAt: string | null;
 }
 
+export type ApiTokenStatus = "active" | "revoked";
+
+export interface ApiTokenRecord {
+	id: string;
+	userId: string;
+	ownerEmail?: string;
+	name: string;
+	prefix: string;
+	status: ApiTokenStatus;
+	domains: string[];
+	expiresAt: string | null;
+	createdAt: string;
+	lastUsedAt: string | null;
+	revokedAt: string | null;
+	revokedBy: string | null;
+}
+
+export interface ApiTokenCreateResult {
+	token: string;
+	record: ApiTokenRecord;
+}
+
+export interface ApiTokenAuth {
+	token: ApiTokenRecord;
+	user: AppUserRecord;
+	domains: string[];
+}
+
+export interface ApiSendAuditRecord {
+	id: string;
+	tokenId: string;
+	userId: string;
+	mailboxId: string;
+	sender: string;
+	recipients: string;
+	subject: string;
+	messageId: string | null;
+	status: "accepted" | "rejected";
+	error: string | null;
+	createdAt: string;
+}
+
 interface UserRow {
 	id: string;
 	email: string;
@@ -111,6 +153,35 @@ interface AiSettingsRow {
 	system_prompt: string | null;
 	updated_by: string | null;
 	updated_at: string | null;
+}
+
+interface ApiTokenRow {
+	id: string;
+	user_id: string;
+	owner_email?: string;
+	name: string;
+	prefix: string;
+	token_hash: string;
+	status: ApiTokenStatus;
+	expires_at: string | null;
+	created_at: string;
+	last_used_at: string | null;
+	revoked_at: string | null;
+	revoked_by: string | null;
+}
+
+interface ApiSendAuditRow {
+	id: string;
+	token_id: string;
+	user_id: string;
+	mailbox_id: string;
+	sender: string;
+	recipients: string;
+	subject: string;
+	message_id: string | null;
+	status: "accepted" | "rejected";
+	error: string | null;
+	created_at: string;
 }
 
 const schemaReady = new WeakMap<D1Database, Promise<void>>();
@@ -183,10 +254,47 @@ export async function ensureAppSchema(db: D1Database): Promise<void> {
 			created_at TEXT NOT NULL
 		)`,
 
+		`CREATE TABLE IF NOT EXISTS api_tokens (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			name TEXT NOT NULL,
+			prefix TEXT NOT NULL,
+			token_hash TEXT NOT NULL UNIQUE,
+			status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked')),
+			expires_at TEXT,
+			created_at TEXT NOT NULL,
+			last_used_at TEXT,
+			revoked_at TEXT,
+			revoked_by TEXT REFERENCES users(id)
+		)`,
+
+		`CREATE TABLE IF NOT EXISTS api_token_domains (
+			token_id TEXT NOT NULL REFERENCES api_tokens(id) ON DELETE CASCADE,
+			domain TEXT NOT NULL,
+			PRIMARY KEY (token_id, domain)
+		)`,
+
+		`CREATE TABLE IF NOT EXISTS api_send_audit (
+			id TEXT PRIMARY KEY,
+			token_id TEXT NOT NULL REFERENCES api_tokens(id),
+			user_id TEXT NOT NULL REFERENCES users(id),
+			mailbox_id TEXT NOT NULL,
+			sender TEXT NOT NULL,
+			recipients TEXT NOT NULL,
+			subject TEXT NOT NULL,
+			message_id TEXT,
+			status TEXT NOT NULL CHECK (status IN ('accepted', 'rejected')),
+			error TEXT,
+			created_at TEXT NOT NULL
+		)`,
+
 		"CREATE INDEX IF NOT EXISTS idx_users_access_sub ON users(access_sub)",
 		"CREATE INDEX IF NOT EXISTS idx_mailbox_memberships_user ON mailbox_memberships(user_id)",
 		"CREATE INDEX IF NOT EXISTS idx_templates_mailbox ON response_templates(mailbox_id)",
 		"CREATE INDEX IF NOT EXISTS idx_ai_audit_mailbox ON ai_generation_audit(mailbox_id, created_at)",
+		"CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id, status)",
+		"CREATE INDEX IF NOT EXISTS idx_api_token_domains_domain ON api_token_domains(domain)",
+		"CREATE INDEX IF NOT EXISTS idx_api_send_audit_token ON api_send_audit(token_id, created_at)",
 	];
 	for (const statement of statements) {
 		await db.exec(statement.replace(/\s+/g, " ").trim());
@@ -253,6 +361,81 @@ function toAiSettings(row: AiSettingsRow | null, mailboxId: string): AiMailboxSe
 		updatedBy: row?.updated_by ?? null,
 		updatedAt: row?.updated_at ?? null,
 	};
+}
+
+function toApiToken(row: ApiTokenRow, domains: string[]): ApiTokenRecord {
+	return {
+		id: row.id,
+		userId: row.user_id,
+		...(row.owner_email ? { ownerEmail: row.owner_email } : {}),
+		name: row.name,
+		prefix: row.prefix,
+		status: row.status,
+		domains,
+		expiresAt: row.expires_at,
+		createdAt: row.created_at,
+		lastUsedAt: row.last_used_at,
+		revokedAt: row.revoked_at,
+		revokedBy: row.revoked_by,
+	};
+}
+
+function toApiSendAudit(row: ApiSendAuditRow): ApiSendAuditRecord {
+	return {
+		id: row.id,
+		tokenId: row.token_id,
+		userId: row.user_id,
+		mailboxId: row.mailbox_id,
+		sender: row.sender,
+		recipients: row.recipients,
+		subject: row.subject,
+		messageId: row.message_id,
+		status: row.status,
+		error: row.error,
+		createdAt: row.created_at,
+	};
+}
+
+function uniqueNormalizedDomains(domains: string[]): string[] {
+	return [...new Set(domains.map((domain) => domain.trim().toLowerCase()).filter(Boolean))]
+		.sort((a, b) => a.localeCompare(b));
+}
+
+function domainFromEmail(email: string): string | null {
+	const domain = normalizeEmail(email).split("@")[1]?.trim();
+	return domain || null;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+	return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function sha256Hex(value: string): Promise<string> {
+	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+	return bytesToHex(new Uint8Array(digest));
+}
+
+function timingSafeEqualHex(a: string, b: string): boolean {
+	if (a.length !== b.length) return false;
+	let diff = 0;
+	for (let index = 0; index < a.length; index += 1) {
+		diff |= a.charCodeAt(index) ^ b.charCodeAt(index);
+	}
+	return diff === 0;
+}
+
+function generateApiTokenSecret(): string {
+	const bytes = new Uint8Array(32);
+	crypto.getRandomValues(bytes);
+	return bytesToHex(bytes);
+}
+
+function parseApiToken(rawToken: string): { id: string } | null {
+	const parts = rawToken.split("_");
+	if (parts.length !== 3) return null;
+	const [version, id, secret] = parts;
+	if (version !== "din1" || !id || !secret) return null;
+	return { id };
 }
 
 export async function getUserBySub(
@@ -560,6 +743,215 @@ export async function deleteMailboxMembership(
 		.bind(normalizeEmail(mailboxId), user.id)
 		.run();
 	return result.meta.changes > 0;
+}
+
+async function getApiTokenDomains(db: D1Database, tokenId: string): Promise<string[]> {
+	const result = await db
+		.prepare("SELECT domain FROM api_token_domains WHERE token_id = ?1 ORDER BY domain ASC")
+		.bind(tokenId)
+		.all<{ domain: string }>();
+	return (result.results ?? []).map((row) => row.domain);
+}
+
+async function getApiTokenRowById(db: D1Database, tokenId: string): Promise<ApiTokenRow | null> {
+	const row = await db
+		.prepare("SELECT * FROM api_tokens WHERE id = ?1 LIMIT 1")
+		.bind(tokenId)
+		.first<ApiTokenRow>();
+	return row ?? null;
+}
+
+async function listApiTokensFromRows(db: D1Database, rows: ApiTokenRow[]): Promise<ApiTokenRecord[]> {
+	const records: ApiTokenRecord[] = [];
+	for (const row of rows) {
+		records.push(toApiToken(row, await getApiTokenDomains(db, row.id)));
+	}
+	return records;
+}
+
+export async function listApiTokenDomainOptions(
+	db: D1Database,
+	user: AppUserRecord,
+): Promise<string[]> {
+	const mailboxes = await listMailboxesForUser(db, user);
+	const domains = mailboxes
+		.filter((mailbox) => mailbox.capabilities.sendMail)
+		.map((mailbox) => domainFromEmail(mailbox.email))
+		.filter((domain): domain is string => domain !== null);
+	return uniqueNormalizedDomains(domains);
+}
+
+export async function createApiToken(
+	db: D1Database,
+	user: AppUserRecord,
+	input: { name: string; domains: string[]; expiresAt?: string | null },
+	now: string,
+): Promise<ApiTokenCreateResult> {
+	const domains = uniqueNormalizedDomains(input.domains);
+	if (domains.length === 0) throw new Error("At least one domain is required");
+
+	const id = crypto.randomUUID();
+	const secret = generateApiTokenSecret();
+	const token = `din1_${id}_${secret}`;
+	const tokenHash = await sha256Hex(token);
+	const prefix = `din1_${id.slice(0, 8)}`;
+	await db
+		.prepare(`
+			INSERT INTO api_tokens (id, user_id, name, prefix, token_hash, status, expires_at, created_at, last_used_at, revoked_at, revoked_by)
+			VALUES (?1, ?2, ?3, ?4, ?5, 'active', ?6, ?7, NULL, NULL, NULL)
+		`)
+		.bind(
+			id,
+			user.id,
+			input.name.trim(),
+			prefix,
+			tokenHash,
+			input.expiresAt ?? null,
+			now,
+		)
+		.run();
+
+	for (const domain of domains) {
+		await db
+			.prepare("INSERT INTO api_token_domains (token_id, domain) VALUES (?1, ?2)")
+			.bind(id, domain)
+			.run();
+	}
+
+	const row = await getApiTokenRowById(db, id);
+	if (!row) throw new Error("Failed to create API token");
+	return {
+		token,
+		record: toApiToken(row, domains),
+	};
+}
+
+export async function listApiTokensForUser(
+	db: D1Database,
+	userId: string,
+): Promise<ApiTokenRecord[]> {
+	const result = await db
+		.prepare("SELECT * FROM api_tokens WHERE user_id = ?1 AND status = 'active' ORDER BY created_at DESC")
+		.bind(userId)
+		.all<ApiTokenRow>();
+	return listApiTokensFromRows(db, result.results ?? []);
+}
+
+export async function listAdminApiTokens(db: D1Database): Promise<ApiTokenRecord[]> {
+	const result = await db
+		.prepare(`
+			SELECT at.*, u.email AS owner_email
+			FROM api_tokens at
+			INNER JOIN users u ON u.id = at.user_id
+			ORDER BY at.created_at DESC
+		`)
+		.all<ApiTokenRow>();
+	return listApiTokensFromRows(db, result.results ?? []);
+}
+
+export async function revokeApiToken(
+	db: D1Database,
+	tokenId: string,
+	revokedBy: string,
+	now: string,
+): Promise<boolean> {
+	const result = await db
+		.prepare(`
+			UPDATE api_tokens
+			SET status = 'revoked', revoked_at = ?2, revoked_by = ?3
+			WHERE id = ?1 AND status = 'active'
+		`)
+		.bind(tokenId, now, revokedBy)
+		.run();
+	return result.meta.changes > 0;
+}
+
+export async function authenticateApiToken(
+	db: D1Database,
+	rawToken: string,
+	now: string,
+): Promise<ApiTokenAuth | null> {
+	const parsed = parseApiToken(rawToken.trim());
+	if (!parsed) return null;
+
+	const row = await getApiTokenRowById(db, parsed.id);
+	if (!row || row.status !== "active") return null;
+	if (row.expires_at && row.expires_at <= now) return null;
+
+	const candidateHash = await sha256Hex(rawToken.trim());
+	if (!timingSafeEqualHex(row.token_hash, candidateHash)) return null;
+
+	const user = await getUserByIdOrEmail(db, row.user_id);
+	if (!user || user.status !== "active") return null;
+
+	await db
+		.prepare("UPDATE api_tokens SET last_used_at = ?2 WHERE id = ?1")
+		.bind(row.id, now)
+		.run();
+	const updatedRow: ApiTokenRow = { ...row, last_used_at: now };
+	const domains = await getApiTokenDomains(db, row.id);
+	return {
+		token: toApiToken(updatedRow, domains),
+		user,
+		domains,
+	};
+}
+
+export async function recordApiSendAudit(
+	db: D1Database,
+	input: {
+		tokenId: string;
+		userId: string;
+		mailboxId: string;
+		sender: string;
+		recipients: string;
+		subject: string;
+		messageId: string | null;
+		status: "accepted" | "rejected";
+		error: string | null;
+		createdAt: string;
+	},
+): Promise<ApiSendAuditRecord> {
+	const id = crypto.randomUUID();
+	await db
+		.prepare(`
+			INSERT INTO api_send_audit (id, token_id, user_id, mailbox_id, sender, recipients, subject, message_id, status, error, created_at)
+			VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+		`)
+		.bind(
+			id,
+			input.tokenId,
+			input.userId,
+			normalizeEmail(input.mailboxId),
+			normalizeEmail(input.sender),
+			input.recipients,
+			input.subject,
+			input.messageId,
+			input.status,
+			input.error,
+			input.createdAt,
+		)
+		.run();
+	return {
+		id,
+		tokenId: input.tokenId,
+		userId: input.userId,
+		mailboxId: normalizeEmail(input.mailboxId),
+		sender: normalizeEmail(input.sender),
+		recipients: input.recipients,
+		subject: input.subject,
+		messageId: input.messageId,
+		status: input.status,
+		error: input.error,
+		createdAt: input.createdAt,
+	};
+}
+
+export async function listApiSendAudit(db: D1Database): Promise<ApiSendAuditRecord[]> {
+	const result = await db
+		.prepare("SELECT * FROM api_send_audit ORDER BY created_at ASC")
+		.all<ApiSendAuditRow>();
+	return (result.results ?? []).map(toApiSendAudit);
 }
 
 export async function listTemplates(

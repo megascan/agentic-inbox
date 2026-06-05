@@ -5,6 +5,7 @@ import { expect, test } from "bun:test";
 const root = process.cwd();
 const workerSource = readFileSync(join(root, "workers/index.ts"), "utf8");
 const workerLines = workerSource.split(/\r?\n/);
+const appSource = readFileSync(join(root, "workers/app.ts"), "utf8");
 
 function routeLine(method: string, route: string): string {
 	const line = workerLines.find((candidate) =>
@@ -72,4 +73,21 @@ test("inbound mail checks the active APP_DB mailbox registry before DO storage",
 	expect(mailboxDoIndex).toBeGreaterThan(registryIndex);
 	expect(receiveSource).toContain("EMAIL_ADDRESSES");
 	expect(receiveSource).toContain("mailbox is not active in APP_DB");
+});
+
+test("external send endpoint is the only Access bypass and uses token auth", () => {
+	expect(appSource).toContain('url.pathname === "/api/v1/send-email"');
+	expect(appSource).toContain('c.req.method === "POST"');
+	expect(appSource).not.toContain('url.pathname.startsWith("/api/v1")');
+
+	const externalRouteIndex = workerSource.indexOf('app.post("/api/v1/send-email"');
+	const activeUserIndex = workerSource.indexOf('app.use("/api/v1/*", requireActiveUser)');
+	expect(externalRouteIndex).toBeGreaterThanOrEqual(0);
+	expect(activeUserIndex).toBeGreaterThan(externalRouteIndex);
+
+	const routeSource = workerSource.slice(externalRouteIndex, activeUserIndex);
+	expect(routeSource).toContain("authenticateApiToken");
+	expect(routeSource).toContain("Authorization");
+	expect(routeSource).not.toContain("requireActiveUser");
+	expect(routeSource).not.toContain("requireMailboxPermission");
 });

@@ -7,6 +7,8 @@ import type {
 	AiDraftSettings,
 	AppUser,
 	CurrentUser,
+	ApiToken,
+	CreatedApiToken,
 	Email,
 	Folder,
 	Mailbox,
@@ -126,6 +128,17 @@ const api = {
 		userId: string,
 		data: { status?: AppUser["status"]; globalRole?: AppUser["globalRole"]; displayName?: string | null },
 	) => patch<AppUser>(`/api/v1/admin/users/${encodeURIComponent(userId)}`, data),
+	listAdminApiTokens: () => get<ApiToken[]>("/api/v1/admin/api-tokens"),
+	deleteAdminApiToken: (tokenId: string) =>
+		del<void>(`/api/v1/admin/api-tokens/${encodeURIComponent(tokenId)}`),
+
+	// API tokens
+	listApiTokenDomainOptions: () => get<string[]>("/api/v1/api-token-domain-options"),
+	listApiTokens: () => get<ApiToken[]>("/api/v1/api-tokens"),
+	createApiToken: (data: { name: string; domains: string[]; expiresAt?: string | null }) =>
+		post<CreatedApiToken>("/api/v1/api-tokens", data),
+	deleteApiToken: (tokenId: string) =>
+		del<void>(`/api/v1/api-tokens/${encodeURIComponent(tokenId)}`),
 
 	// Mailboxes
 	listMailboxes: () => get<Mailbox[]>("/api/v1/mailboxes"),

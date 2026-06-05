@@ -93,3 +93,6 @@ export const SendEmailResponseSchema = z.object({
 	id: z.string(),
 	status: z.string(),
 });
+
+export type SendEmailRequest = z.infer<typeof SendEmailRequestSchema>;
+export type SendEmailResponse = z.infer<typeof SendEmailResponseSchema>;

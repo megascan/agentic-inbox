@@ -11,7 +11,7 @@ import {
 	Text,
 	useKumoToastManager,
 } from "@cloudflare/kumo";
-import { EnvelopeIcon, PlusIcon, ShieldCheckIcon, TrashIcon } from "@phosphor-icons/react";
+import { EnvelopeIcon, KeyIcon, PlusIcon, ShieldCheckIcon, TrashIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useState } from "react";
 import { Link as RouterLink, useNavigate } from "react-router";
@@ -204,6 +204,13 @@ export default function HomeRoute() {
 							</p>
 						</div>
 						<div className="flex items-center gap-2">
+							<Button
+								variant="secondary"
+								icon={<KeyIcon size={16} />}
+								onClick={() => navigate("/api-tokens")}
+							>
+								API Tokens
+							</Button>
 							{isAdmin && (
 								<Button variant="secondary" onClick={() => navigate("/admin")}>
 									Admin

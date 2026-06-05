@@ -139,3 +139,24 @@ export interface AiDraftResponse {
 	bodyHtml: string;
 	bodyText: string;
 }
+
+export type ApiTokenStatus = "active" | "revoked";
+
+export interface ApiToken {
+	id: string;
+	userId: string;
+	ownerEmail?: string;
+	name: string;
+	prefix: string;
+	status: ApiTokenStatus;
+	domains: string[];
+	expiresAt: string | null;
+	createdAt: string;
+	lastUsedAt: string | null;
+	revokedAt: string | null;
+	revokedBy: string | null;
+}
+
+export interface CreatedApiToken extends ApiToken {
+	token: string;
+}

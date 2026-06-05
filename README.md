@@ -12,6 +12,7 @@ Dumb Inbox lets you send, receive, search, and organize email through a modern w
 - **Full email client** - Send and receive email with a rich text composer, reply/forward threading, folders, search, and attachments.
 - **Plain receive path** - Inbound mail is parsed with PostalMime, stored in the mailbox Durable Object, and never forwarded to a model.
 - **Permission hierarchy** - The first Cloudflare Access user becomes the app admin; later users register their email, admins approve them, and mailbox roles control read/respond/manage access.
+- **External send API** - Active users can create scoped API tokens for server-to-server email sending from mailboxes they can respond from.
 - **Response templates** - Mailbox managers can save reusable response templates for responders.
 - **Explicit AI drafts** - AI can draft an editable reply only after a permitted user clicks the AI draft action for a specific message.
 - **Per-mailbox isolation** - Each mailbox runs in its own Durable Object with SQLite storage and R2 attachment blobs.
@@ -21,7 +22,7 @@ Dumb Inbox lets you send, receive, search, and organize email through a modern w
 
 - **Frontend:** React 19, React Router v7, Tailwind CSS, Zustand, TipTap, `@cloudflare/kumo`
 - **Backend:** Hono, Cloudflare Workers, D1, Durable Objects (SQLite), R2, Email Routing, Email Service, Workers AI
-- **Auth:** Cloudflare Access JWT validation plus D1-backed app users and mailbox memberships
+- **Auth:** Cloudflare Access JWT validation plus D1-backed app users, mailbox memberships, and hashed API tokens
 
 ## Getting Started
 
@@ -74,6 +75,26 @@ bun run deploy
 
 Cloudflare Access is the login boundary, but app authorization is stored in D1. The first registered Access user becomes the global admin automatically; later Access-approved users must register their email, then an admin activates them and grants mailbox access as `manager`, `responder`, or `viewer`.
 
+## External Send API
+
+Active users can open **API Tokens** from the mailbox home screen, create a token, choose one or more currently sendable domains, and copy the one-time token value. Global admins can revoke any token from the admin screen, but cannot see token secrets.
+
+Tokens use `Authorization: Bearer <token>` and bypass Cloudflare Access only for `POST /api/v1/send-email`. This endpoint is intended for server-to-server automation; browser CORS is still limited to same-origin/local development.
+
+```bash
+curl https://email.example.com/api/v1/send-email \
+  -H "Authorization: Bearer din1_..." \
+  -H "Content-Type: application/json" \
+  -d '{
+    "to": "customer@example.net",
+    "from": "support@example.com",
+    "subject": "Hello",
+    "html": "<p>Hello from Dumb Inbox.</p>"
+  }'
+```
+
+The `from` address must be an active mailbox in the app, the token must include that sender domain, and the token owner must currently have `sendMail` permission for the mailbox. Sends reuse the mailbox rate limit and are written to the Sent folder. D1 audit rows store token/user/sender/recipient/subject/status metadata, not message bodies or attachment content.
+
 ## Architecture
 
 ```text
@@ -87,9 +108,17 @@ Inbound mail
 Web app
   Browser React UI
     -> Hono API routes
-    -> D1 app metadata (users, mailboxes, memberships, templates, AI settings)
+    -> D1 app metadata (users, mailboxes, memberships, templates, AI settings, API tokens)
     -> MailboxDO
     -> R2 attachments
+
+External send API
+  Server automation
+    -> Bearer API token
+    -> D1 token/domain/current permission checks
+    -> MailboxDO sent rows
+    -> Cloudflare Email Service
+    -> D1 metadata audit
 
 Explicit AI draft
   Composer action

@@ -6,16 +6,18 @@ import { type Context, Hono } from "hono";
 import { cors } from "hono/cors";
 import PostalMime from "postal-mime";
 import { z } from "zod";
-import { sendEmail } from "./email-sender";
-import { storeAttachments, type StoredAttachment } from "./lib/attachments";
+import type { StoredAttachment } from "./lib/attachments";
 import {
-	validateSender,
-	SenderValidationError,
-	generateMessageId,
-	buildThreadingHeaders,
 	listMailboxes as listR2Mailboxes,
 } from "./lib/email-helpers";
 import { SendEmailRequestSchema } from "./lib/schemas";
+import {
+	getRecipientsForAudit,
+	getSenderDomain,
+	getSenderEmail,
+	SendMailboxError,
+	sendMailboxEmail,
+} from "./lib/send-mail";
 import { handleReplyEmail, handleForwardEmail } from "./routes/reply-forward";
 import { Folders } from "../shared/folders";
 import type { Env } from "./types";
@@ -28,20 +30,28 @@ import {
 } from "./lib/auth";
 import { generateAiDraft } from "./lib/ai-draft";
 import {
+	authenticateApiToken,
+	createApiToken,
 	createTemplate,
 	deleteMailboxMembership,
 	deleteTemplate,
 	ensureAppSchemaOnce,
 	getAiMailboxSettings,
 	getMailboxRecord,
+	getMailboxRole,
 	getTemplate,
+	listAdminApiTokens,
+	listApiTokenDomainOptions,
+	listApiTokensForUser,
 	listMailboxMemberships,
 	listMailboxesForUser,
 	listTemplates,
 	listUsers,
 	nowIso,
+	recordApiSendAudit,
 	recordAiGeneration,
 	registerIdentityUser,
+	revokeApiToken,
 	resolveCurrentUser,
 	updateAiMailboxSettings,
 	updateTemplate,
@@ -99,6 +109,12 @@ const AiDraftBody = z.object({
 	templateId: z.string().optional(),
 });
 
+const ApiTokenBody = z.object({
+	name: z.string().trim().min(1),
+	domains: z.array(z.string().trim().min(1)).min(1),
+	expiresAt: z.string().datetime().nullable().optional(),
+});
+
 // -- Helpers --------------------------------------------------------
 
 function slugify(text: string) { // can return "" for non-alphanumeric input
@@ -127,6 +143,12 @@ function defaultMailboxSettings(name: string) {
 		signature: { enabled: false, text: "" },
 		autoReply: { enabled: false, subject: "", message: "" },
 	};
+}
+
+function getBearerToken(authorization: string | undefined): string | null {
+	if (!authorization) return null;
+	const match = /^Bearer\s+(.+)$/i.exec(authorization);
+	return match?.[1]?.trim() || null;
 }
 
 async function syncR2MailboxesToD1(env: Env) {
@@ -196,7 +218,117 @@ app.post("/api/v1/register", async (c) => {
 	}, user.status === "pending" ? 202 : 200);
 });
 
+app.post("/api/v1/send-email", async (c) => {
+	await ensureAppSchemaOnce(c.env.APP_DB);
+	const rawToken = getBearerToken(c.req.header("Authorization"));
+	if (!rawToken) return c.json({ error: "Missing API token" }, 401);
+
+	const tokenAuth = await authenticateApiToken(c.env.APP_DB, rawToken, nowIso());
+	if (!tokenAuth) return c.json({ error: "Invalid or expired API token" }, 401);
+
+	const body = SendEmailRequestSchema.parse(await c.req.json());
+	const sender = getSenderEmail(body.from);
+	const senderDomain = getSenderDomain(body.from);
+	const recipients = getRecipientsForAudit(body);
+	const auditRejected = async (status: 400 | 403 | 429, error: string) => {
+		await recordApiSendAudit(c.env.APP_DB, {
+			tokenId: tokenAuth.token.id,
+			userId: tokenAuth.user.id,
+			mailboxId: sender,
+			sender,
+			recipients,
+			subject: body.subject,
+			messageId: null,
+			status: "rejected",
+			error,
+			createdAt: nowIso(),
+		});
+		return c.json({ error }, status);
+	};
+
+	if (!senderDomain || !tokenAuth.domains.includes(senderDomain)) {
+		return auditRejected(403, "Token is not scoped to the sender domain");
+	}
+
+	const mailbox = await getMailboxRecord(c.env.APP_DB, sender);
+	if (!mailbox) return auditRejected(403, "Token cannot send from this mailbox");
+
+	const role = await getMailboxRole(c.env.APP_DB, tokenAuth.user, mailbox.id);
+	const capabilities = getCapabilitiesForRole(role);
+	if (role === "none" || !capabilities.sendMail) {
+		return auditRejected(403, "Token owner cannot send from this mailbox");
+	}
+
+	if (!(await c.env.BUCKET.head(`mailboxes/${mailbox.id}.json`))) {
+		return auditRejected(403, "Mailbox storage not found");
+	}
+
+	const stub = c.env.MAILBOX.get(c.env.MAILBOX.idFromName(mailbox.id));
+	try {
+		const sent = await sendMailboxEmail(c.env, c.executionCtx as ExecutionContext, stub, mailbox.id, body);
+		await recordApiSendAudit(c.env.APP_DB, {
+			tokenId: tokenAuth.token.id,
+			userId: tokenAuth.user.id,
+			mailboxId: mailbox.id,
+			sender: sent.sender,
+			recipients,
+			subject: sent.subject,
+			messageId: sent.id,
+			status: "accepted",
+			error: null,
+			createdAt: nowIso(),
+		});
+		return c.json({ id: sent.id, status: sent.status }, 202);
+	} catch (error) {
+		if (error instanceof SendMailboxError) {
+			return auditRejected(error.status === 429 ? 429 : 400, error.message);
+		}
+		throw error;
+	}
+});
+
 app.use("/api/v1/*", requireActiveUser);
+
+// -- API tokens ------------------------------------------------------
+
+app.get("/api/v1/api-token-domain-options", async (c) => {
+	return c.json(await listApiTokenDomainOptions(c.env.APP_DB, c.var.currentUser));
+});
+
+app.get("/api/v1/api-tokens", async (c) => {
+	return c.json(await listApiTokensForUser(c.env.APP_DB, c.var.currentUser.id));
+});
+
+app.post("/api/v1/api-tokens", async (c) => {
+	const body = ApiTokenBody.parse(await c.req.json());
+	const requestedDomains = [...new Set(body.domains.map((domain) => domain.trim().toLowerCase()).filter(Boolean))];
+	const allowedDomains = await listApiTokenDomainOptions(c.env.APP_DB, c.var.currentUser);
+	const disallowedDomain = requestedDomains.find((domain) => !allowedDomains.includes(domain));
+	if (disallowedDomain) return c.json({ error: `Cannot create token for ${disallowedDomain}` }, 403);
+	if (body.expiresAt && body.expiresAt <= nowIso()) return c.json({ error: "Expiry must be in the future" }, 400);
+
+	const created = await createApiToken(
+		c.env.APP_DB,
+		c.var.currentUser,
+		{
+			name: body.name,
+			domains: requestedDomains,
+			expiresAt: body.expiresAt ?? null,
+		},
+		nowIso(),
+	);
+	return c.json({ ...created.record, token: created.token }, 201);
+});
+
+app.delete("/api/v1/api-tokens/:tokenId", async (c) => {
+	const tokenId = c.req.param("tokenId")!;
+	const activeTokens = await listApiTokensForUser(c.env.APP_DB, c.var.currentUser.id);
+	if (!activeTokens.some((token) => token.id === tokenId)) {
+		return c.json({ error: "API token not found" }, 404);
+	}
+	const revoked = await revokeApiToken(c.env.APP_DB, tokenId, c.var.currentUser.id, nowIso());
+	return revoked ? c.body(null, 204) : c.json({ error: "API token not found" }, 404);
+});
 
 // -- Admin -----------------------------------------------------------
 
@@ -212,6 +344,15 @@ app.patch("/api/v1/admin/users/:userId", requireGlobalAdmin, async (c) => {
 		nowIso(),
 	);
 	return user ? c.json(user) : c.json({ error: "User not found" }, 404);
+});
+
+app.get("/api/v1/admin/api-tokens", requireGlobalAdmin, async (c) => {
+	return c.json(await listAdminApiTokens(c.env.APP_DB));
+});
+
+app.delete("/api/v1/admin/api-tokens/:tokenId", requireGlobalAdmin, async (c) => {
+	const revoked = await revokeApiToken(c.env.APP_DB, c.req.param("tokenId")!, c.var.currentUser.id, nowIso());
+	return revoked ? c.body(null, 204) : c.json({ error: "API token not found" }, 404);
 });
 
 // -- Mailboxes ------------------------------------------------------
@@ -388,49 +529,16 @@ app.get("/api/v1/mailboxes/:mailboxId/emails", requireMailboxPermission("readMai
 });
 
 app.post("/api/v1/mailboxes/:mailboxId/emails", requireMailboxPermission("sendMail"), async (c: AppContext) => {
-	const mailboxId = c.req.param("mailboxId")!;
 	const body = SendEmailRequestSchema.parse(await c.req.json());
-	const { to, cc, bcc, from, subject, html, text, attachments, in_reply_to, references, thread_id } = body;
-
-	let toStr: string, fromEmail: string, fromDomain: string;
 	try {
-		({ toStr, fromEmail, fromDomain } = validateSender(to, from, mailboxId));
-	} catch (e) {
-		if (e instanceof SenderValidationError) return c.json({ error: e.message }, 400);
-		throw e;
+		const sent = await sendMailboxEmail(c.env, c.executionCtx as ExecutionContext, c.var.mailboxStub, c.var.mailboxAccess.id, body);
+		return c.json({ id: sent.id, status: sent.status }, 202);
+	} catch (error) {
+		if (error instanceof SendMailboxError) {
+			return c.json({ error: error.message }, error.status === 429 ? 429 : 400);
+		}
+		throw error;
 	}
-
-	const { messageId, outgoingMessageId } = generateMessageId(fromDomain);
-	const stub = c.var.mailboxStub;
-	const rateLimitError = await (stub as any).checkSendRateLimit();
-	if (rateLimitError) return c.json({ error: rateLimitError }, 429);
-	const attachmentData = await storeAttachments(c.env.BUCKET, messageId, attachments);
-
-	await stub.createEmail(Folders.SENT, {
-		id: messageId, subject, sender: fromEmail, recipient: toStr,
-		cc: cc ? (Array.isArray(cc) ? cc.join(", ") : cc).toLowerCase() : null,
-		bcc: bcc ? (Array.isArray(bcc) ? bcc.join(", ") : bcc).toLowerCase() : null,
-		date: new Date().toISOString(), body: html || text || "",
-		in_reply_to: in_reply_to || null, email_references: references ? JSON.stringify(references) : null,
-		thread_id: thread_id || in_reply_to || messageId, message_id: outgoingMessageId,
-		raw_headers: JSON.stringify([
-			{ key: "from", value: typeof from === "string" ? from : `${from.name} <${from.email}>` },
-			{ key: "to", value: Array.isArray(to) ? to.join(", ") : to },
-			...(cc ? [{ key: "cc", value: Array.isArray(cc) ? cc.join(", ") : cc }] : []),
-			...(bcc ? [{ key: "bcc", value: Array.isArray(bcc) ? bcc.join(", ") : bcc }] : []),
-			{ key: "subject", value: subject }, { key: "date", value: new Date().toISOString() },
-			{ key: "message-id", value: `<${outgoingMessageId}>` },
-		]),
-	}, attachmentData);
-
-	c.executionCtx.waitUntil(
-		sendEmail(c.env.EMAIL, {
-			to, cc, bcc, from, subject, html, text,
-			attachments: attachments?.map((att) => ({ content: att.content, filename: att.filename, type: att.type, disposition: att.disposition || "attachment", contentId: att.contentId })),
-			...(in_reply_to ? { headers: buildThreadingHeaders(in_reply_to, references || []) } : {}),
-		}).catch((e) => console.error("Deferred email delivery failed:", (e as Error).message)),
-	);
-	return c.json({ id: messageId, status: "sent" }, 202);
 });
 
 app.post("/api/v1/mailboxes/:mailboxId/drafts", requireMailboxPermission("sendMail"), async (c: AppContext) => {

@@ -8,6 +8,11 @@ export const queryKeys = {
 	users: {
 		all: ["users"] as const,
 	},
+	apiTokens: {
+		all: ["api-tokens"] as const,
+		domainOptions: ["api-tokens", "domain-options"] as const,
+		admin: ["admin", "api-tokens"] as const,
+	},
 	mailboxes: {
 		all: ["mailboxes"] as const,
 		detail: (id: string) => ["mailboxes", id] as const,

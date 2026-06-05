@@ -50,6 +50,11 @@ const app = new Hono<AppContext>();
 
 // Cloudflare Access JWT validation middleware (production only)
 app.use("*", async (c, next) => {
+	const url = new URL(c.req.url);
+	if (c.req.method === "POST" && url.pathname === "/api/v1/send-email") {
+		return next();
+	}
+
 	// Skip validation in development
 	if (import.meta.env.DEV) {
 		const email = (

@@ -8,6 +8,17 @@ Dumb Inbox is a plain mail client. Email content must stay inside the mail pipel
 4. Attachments are stored in R2 under the message ID.
 5. The React UI and Hono API read/write through the mailbox Durable Object.
 
+External API-token sending follows the same mail pipeline:
+
+1. `POST /api/v1/send-email` is the only API route that bypasses Cloudflare Access.
+2. The route requires a valid D1-backed Bearer API token.
+3. The token owner must be active and currently have `sendMail` permission for the `from` mailbox.
+4. The token scope must include the sender domain.
+5. Accepted sends are stored in the mailbox Sent folder and delivered through Cloudflare Email Service.
+6. `api_send_audit` stores metadata only: token/user/mailbox/sender/recipients/subject/message ID/status/error/timestamp.
+
+API tokens are hashed in D1. The plaintext token is returned only once at creation time.
+
 There is no agent route, MCP route, or automatic draft generation. Model-backed mail access is limited to the explicit AI draft route:
 
 1. The user must be an active app user.
